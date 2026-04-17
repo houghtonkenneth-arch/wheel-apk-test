@@ -1,0 +1,461 @@
+ uimport pygame
+import math
+import random
+import json
+import os
+
+# --- Config ---
+WIDTH, HEIGHT = 800, 1400
+CENTER_W, CENTER_H = 400, 480
+RADIUS = 260
+NUMBERS = 10
+JACKPOT_W = 6
+SLICE_W = (360 - JACKPOT_W) / NUMBERS
+
+SAVE_FILE = "wheel_data_v2.json"
+COUNTER_SAVE_FILE = "counter_data.json"
+COLORS = [(255, 87, 51), (51, 255, 87), (51, 87, 255),
+          (255, 51, 204), (255, 200, 0)] * 2
+GOLD = (255, 215, 0)
+
+pygame.init()
+pygame.mixer.init()
+screen = pygame.display.set_mode((WIDTH, HEIGHT))
+clock = pygame.time.Clock()
+
+# --- Assets ---
+font_msg = pygame.font.SysFont("Arial", 28)
+font_instructions = pygame.font.SysFont("Arial", 32)
+font_key = pygame.font.SysFont("Arial", 36, bold=True)
+font_wheel = pygame.font.SysFont("Arial", 40, bold=True)
+font_total = pygame.font.SysFont("Arial", 60, bold=True)
+
+try:
+    tick_sound = pygame.mixer.Sound("tick.wav")
+except:
+    tick_sound = None
+
+# --- Data Persistence ---
+def save_data():
+    with open(SAVE_FILE, "w") as f:
+        json.dump({
+            "categories": categories,
+            "cat_titles": cat_titles,
+            "tasks": tasks,
+            "completed": completed
+        }, f)
+
+def load_data():
+    if os.path.exists(SAVE_FILE):
+        with open(SAVE_FILE, "r") as f:
+            return json.load(f)
+    return None
+
+# --- Counter Save/Load Functions ---
+def save_counter():
+    with open(COUNTER_SAVE_FILE, "w") as f:
+        json.dump({"counter": counter_value}, f)
+
+def load_counter():
+    if os.path.exists(COUNTER_SAVE_FILE):
+        with open(COUNTER_SAVE_FILE, "r") as f:
+            data = json.load(f)
+            return data.get("counter", 0)
+    return 0
+
+# --- Load Data ---
+saved = load_data()
+if saved:
+    categories = saved.get("categories", [])
+    cat_titles = saved.get("cat_titles", saved.get("cattitles", {}))
+    tasks = saved.get("tasks", {})
+    completed = saved.get("completed", {})
+
+    # Ensure at least 5 categories
+    while len([c for c in categories if c != "How To"]) < 5:
+        new_cat = f"CAT {len(categories)+1}"
+        categories.append(new_cat)
+        cat_titles[new_cat] = new_cat
+        tasks[new_cat] = [""] * NUMBERS
+        completed[new_cat] = [False] * NUMBERS
+    
+    # Ensure tasks and completed exist for all categories
+    for cat in categories:
+        if cat not in tasks:
+            tasks[cat] = [""] * NUMBERS
+        if cat not in completed:
+            completed[cat] = [False] * NUMBERS
+else:
+    categories = [f"CAT {i+1}" for i in range(5)]
+    cat_titles = {c: f"Header {i+1}" for i, c in enumerate(categories)}
+    tasks = {c: [""] * NUMBERS for c in categories}
+    completed = {c: [False] * NUMBERS for c in categories}
+
+# --- Instructions category ---
+instructions_category = "How To"
+categories.append(instructions_category)
+cat_titles[instructions_category] = "How To"
+tasks[instructions_category] = [""] * NUMBERS
+completed[instructions_category] = [False] * NUMBERS
+
+# --- Instructions text ---
+instructions_text = [
+    "This game is divided into two",
+    "sections. Spin the wheel to",
+    "reveal tasks. Complete tasks",
+    "to turn slots green. Use the",
+    "counter to keep score. Have fun!"
+]
+
+selected_cat = categories[0]
+typing_idx, typed_text = None, ""
+spinning, angle, spin_time, current_velocity = False, 0, 0, 0
+result_msg = "Tap Wheel to Spin!"
+last_tick_slice = -1
+start_vel = 0
+
+counter_value = load_counter()
+
+# --- Keyboard Layout ---
+KEYS = [
+    ["Q","W","E","R","T","Y","U","I","O","P"],
+    ["A","S","D","F","G","H","J","K","L"],
+    ["Z","X","C","V","B","N","M", "<-"],
+    ["SPACE", "DONE"]
+]
+
+def handle_keyboard(mx, my):
+    global typed_text, typing_idx, selected_cat
+    start_y = 900
+    for row_idx, row in enumerate(KEYS):
+        row_w = sum([65 if len(k)==1 else (110 if k!="SPACE" else 280) for k in row]) + (len(row)-1)*8
+        sx = (WIDTH - row_w) // 2 - 20
+        for key in row:
+            w = 65 if len(key)==1 else (110 if key!="SPACE" else 280)
+            rect = pygame.Rect(sx, start_y + row_idx*100, w, 85)
+            if rect.collidepoint(mx, my):
+                if key == "<-":
+                    typed_text = typed_text[:-1]
+                elif key == "DONE":
+                    if typing_idx == 'CAT_NAME' and selected_cat != "How To":
+                        old = selected_cat
+                        new_name = typed_text or old
+                        if new_name != old and new_name in categories:
+                            typing_idx = None
+                            return
+                        categories[categories.index(old)] = new_name
+                        tasks[new_name] = tasks.pop(old)
+                        completed[new_name] = completed.pop(old)
+                        cat_titles[new_name] = cat_titles.pop(old)
+                        selected_cat = new_name
+                    elif isinstance(typing_idx, int):
+                        tasks[selected_cat][typing_idx] = typed_text
+                    save_data()
+                    typing_idx = None
+                elif key == "SPACE":
+                    typed_text += " "
+                else:
+                    if len(typed_text) < 25:
+                        typed_text += key
+            sx += w + 8
+
+def draw_ui():
+    global counter_value
+    screen.fill((20, 20, 25))
+
+    # Initialize rect variables
+    reset_rect = pygame.Rect(0, 0, 0, 0)
+    minus_rect = pygame.Rect(0, 0, 0, 0)
+    plus_rect = pygame.Rect(0, 0, 0, 0)
+    exit_rect = pygame.Rect(0, 0, 0, 0)
+
+    # --- Wheel ---
+    for i in range(NUMBERS):
+        s = i * SLICE_W + angle
+        e = (i + 1) * SLICE_W + angle
+        pts = [(CENTER_W, CENTER_H)]
+        for d in range(int(s), int(e) + 2):
+            rad = math.radians(d)
+            pts.append((CENTER_W + RADIUS * math.cos(rad),
+                        CENTER_H + RADIUS * math.sin(rad)))
+        pygame.draw.polygon(screen, COLORS[i], pts)
+
+        mid = math.radians(s + SLICE_W / 2)
+        num = font_wheel.render(str(i+1), True, (255,255,255))
+        screen.blit(num, num.get_rect(
+            center=(CENTER_W + RADIUS*0.75*math.cos(mid),
+                    CENTER_H + RADIUS*0.75*math.sin(mid))))
+
+    # Jackpot
+    js = NUMBERS * SLICE_W + angle
+    je = 360 + angle
+    j_pts = [(CENTER_W, CENTER_H)]
+    for d in range(int(js), int(je) + 2):
+        rad = math.radians(d)
+        j_pts.append((CENTER_W + RADIUS * math.cos(rad),
+                      CENTER_H + RADIUS * math.sin(rad)))
+    pygame.draw.polygon(screen, (0,0,0), j_pts)
+    pygame.draw.polygon(screen, (255,255,255), j_pts, 2)
+
+    # Pointer
+    arrow_pts = [
+        (WIDTH - 10, CENTER_H - 40), (WIDTH - 10, CENTER_H + 40),
+        (WIDTH - 70, CENTER_H + 40), (WIDTH - 70, CENTER_H + 60),
+        (WIDTH - 120, CENTER_H),
+        (WIDTH - 70, CENTER_H - 60), (WIDTH - 70, CENTER_H - 40)
+    ]
+    pygame.draw.polygon(screen, GOLD, arrow_pts)
+    pygame.draw.polygon(screen, (184,134,11), arrow_pts, 3)
+    pygame.draw.polygon(screen, (0,0,0),
+                        [(WIDTH-120, CENTER_H),
+                         (WIDTH-100, CENTER_H-15),
+                         (WIDTH-100, CENTER_H+15)])
+
+    # --- Categories ---
+    cw = (WIDTH - 70) // 6
+    cat_rects = []
+    display_categories = [c for c in categories if c != "How To"][:5]
+    for i, c in enumerate(display_categories):
+        rect = pygame.Rect(10 + i*(cw+10), 20, cw, 60)
+        cat_rects.append(rect)
+        color = (100,100,255) if selected_cat == c else (50,50,60)
+        pygame.draw.rect(screen, color, rect, border_radius=8)
+        label = font_msg.render(c[:12], True, (255,255,255))
+        screen.blit(label, label.get_rect(center=rect.center))
+
+    # Instructions button
+    instr_rect = pygame.Rect(10 + 0*(cw+10), 90, cw, 60)
+    color = (100,100,255) if selected_cat == "How To" else (50,50,60)
+    pygame.draw.rect(screen, color, instr_rect, border_radius=8)
+    instr_label = font_msg.render("How To", True, (255,255,255))
+    screen.blit(instr_label, instr_label.get_rect(center=instr_rect.center))
+
+    # Buttons
+    btns = [
+        ("Edit Category", 20),
+        ("Reset Lights", 200),
+        ("Clear Data", 380)
+    ]
+    btn_rects = []
+    btn_colors = [(70,70,90), (150,0,0), (150,0,0)]
+    for i, (txt, x) in enumerate(btns):
+        rect = pygame.Rect(x, 160, 175, 50)
+        btn_rects.append(rect)
+        pygame.draw.rect(screen, btn_colors[i], rect, border_radius=5)
+        label = font_msg.render(txt, True, (255,255,255))
+        screen.blit(label, label.get_rect(center=rect.center))
+
+    # Tasks or Instructions
+    task_rects = []
+    if typing_idx is None:
+        if selected_cat == "How To":
+            title = font_key.render("HOW TO PLAY", True, (255, 255, 0))
+            screen.blit(title, (WIDTH//2 - title.get_width()//2, 750))
+            
+            y_pos = 830
+            for line in instructions_text:
+                text_surf = font_instructions.render(line, True, (255, 255, 255))
+                screen.blit(text_surf, (WIDTH//2 - text_surf.get_width()//2, y_pos))
+                y_pos += 50
+            
+            msg_surf = font_key.render(result_msg, True, (255,255,0))
+            screen.blit(msg_surf, (WIDTH//2 - msg_surf.get_width()//2, 1088))
+        else:
+            for i in range(NUMBERS):
+                r, c = divmod(i, 2)
+                rect = pygame.Rect(40 + c*340, 800 + r*85, 340, 75)
+                task_rects.append(rect)
+                color = (0,120,0) if completed[selected_cat][i] else (40,40,50)
+                pygame.draw.rect(screen, color, rect, border_radius=8)
+                text = tasks[selected_cat][i][:25] or f"Slot {i+1}"
+                screen.blit(font_msg.render(text, True, (255,255,255)),
+                            (rect.x+15, rect.y+20))
+
+            msg_surf = font_key.render(result_msg, True, (255,255,0))
+            screen.blit(msg_surf, (WIDTH//2 - msg_surf.get_width()//2, 768))
+        
+        # Counter section with EXIT button
+        reset_rect = pygame.Rect(50, 1280, 150, 60)
+        pygame.draw.rect(screen, (150, 0, 0), reset_rect, border_radius=10)
+        reset_label = font_msg.render("RESET", True, (255, 255, 255))
+        screen.blit(reset_label, reset_label.get_rect(center=reset_rect.center))
+        
+        minus_rect = pygame.Rect(210, 1280, 80, 60)
+        pygame.draw.rect(screen, (200, 100, 100), minus_rect, border_radius=10)
+        minus_label = font_key.render("-", True, (255, 255, 255))
+        screen.blit(minus_label, minus_label.get_rect(center=minus_rect.center))
+        
+        counter_rect = pygame.Rect(300, 1280, 120, 60)
+        pygame.draw.rect(screen, (50, 50, 70), counter_rect, border_radius=10)
+        counter_label = font_total.render(str(counter_value), True, (255, 255, 0))
+        screen.blit(counter_label, counter_label.get_rect(center=counter_rect.center))
+        
+        plus_rect = pygame.Rect(430, 1280, 80, 60)
+        pygame.draw.rect(screen, (100, 200, 100), plus_rect, border_radius=10)
+        plus_label = font_key.render("+", True, (255, 255, 255))
+        screen.blit(plus_label, plus_label.get_rect(center=plus_rect.center))
+        
+        # EXIT button
+        exit_rect = pygame.Rect(550, 1280, 140, 60)
+        pygame.draw.rect(screen, (150, 0, 0), exit_rect, border_radius=10)
+        exit_label = font_msg.render("SAVE & EXIT", True, (255, 255, 255))
+        screen.blit(exit_label, exit_label.get_rect(center=exit_rect.center))
+        
+    else:
+        # Typing area
+        pygame.draw.rect(screen, (50,50,70),
+                         (50, 800, 700, 70), border_radius=10)
+        display_text = typed_text + "_" if typed_text else "_"
+        text_surf = font_key.render(display_text, True, (255,255,0))
+        screen.blit(text_surf, (70, 810))
+
+        # Keyboard
+        y = 900
+        for row in KEYS:
+            row_w = sum([65 if len(k)==1 else (110 if k!="SPACE" else 280) for k in row]) + (len(row)-1)*8
+            sx = (WIDTH - row_w) // 2 - 20
+            for k in row:
+                w = 65 if len(k)==1 else (110 if k!="SPACE" else 280)
+                r = pygame.Rect(sx, y, w, 85)
+                
+                if k == "DONE":
+                    pygame.draw.rect(screen, (0,150,0), r, border_radius=10)
+                else:
+                    pygame.draw.rect(screen, (60,60,80), r, border_radius=10)
+                
+                label = font_key.render(k, True, (255,255,255))
+                screen.blit(label, label.get_rect(center=r.center))
+                sx += w + 8
+            y += 100
+    
+    return cat_rects, instr_rect, btn_rects, task_rects, cw, reset_rect, minus_rect, plus_rect, exit_rect
+
+# --- Main Loop ---
+while True:
+    cat_rects, instr_rect, btn_rects, task_rects, cw, reset_rect, minus_rect, plus_rect, exit_rect = draw_ui()
+    pygame.display.flip()
+    dt = clock.tick(60)
+
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            save_data()
+            save_counter()
+            pygame.quit()
+            exit()
+
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            mx, my = event.pos
+            print(f"Click at: {mx}, {my}, typing_idx: {typing_idx}")
+
+            # Keyboard active
+            if typing_idx is not None:
+                if my >= 900:
+                    handle_keyboard(mx, my)
+                else:
+                    typing_idx = None
+                continue
+
+            # Category selection
+            if my < 90:
+                for i, rect in enumerate(cat_rects):
+                    if rect.collidepoint(mx, my):
+                        display_cats = [c for c in categories if c != "How To"][:5]
+                        selected_cat = display_cats[i]
+                        print(f"Selected category: {selected_cat}")
+                        break
+
+            # Instructions button
+            elif instr_rect.collidepoint(mx, my):
+                selected_cat = "How To"
+                print(f"Selected category: How To")
+
+            # Buttons
+            elif 160 <= my <= 210 and selected_cat != "How To":
+                for i, rect in enumerate(btn_rects):
+                    if rect.collidepoint(mx, my):
+                        if i == 0:
+                            typing_idx = 'CAT_NAME'
+                            typed_text = selected_cat
+                            print(f"Editing category name: {typed_text}")
+                        elif i == 1:
+                            completed[selected_cat] = [False] * NUMBERS
+                            save_data()
+                            print("Reset lights")
+                        elif i == 2:
+                            tasks[selected_cat] = [""] * NUMBERS
+                            save_data()
+                            print("Clear data")
+                        break
+
+            # Task editing
+            elif 800 <= my <= 1175 and selected_cat != "How To" and task_rects:
+                for i, rect in enumerate(task_rects):
+                    if rect.collidepoint(mx, my):
+                        typing_idx = i
+                        typed_text = tasks[selected_cat][i]
+                        print(f"Editing task {i+1}: {typed_text}")
+                        break
+
+            # Counter controls and EXIT
+            elif reset_rect.collidepoint(mx, my) and reset_rect.width > 0:
+                counter_value = 0
+                save_counter()
+                print(f"Counter reset to {counter_value}")
+            elif minus_rect.collidepoint(mx, my) and minus_rect.width > 0:
+                counter_value -= 1
+                save_counter()
+                print(f"Counter decreased to {counter_value}")
+            elif plus_rect.collidepoint(mx, my) and plus_rect.width > 0:
+                counter_value += 1
+                save_counter()
+                print(f"Counter increased to {counter_value}")
+            elif exit_rect.collidepoint(mx, my):
+                save_data()
+                save_counter()
+                pygame.quit()
+                exit()
+
+            # Wheel spin
+            elif selected_cat != "How To" and math.hypot(mx - CENTER_W, my - CENTER_H) < RADIUS and not spinning:
+                spinning = True
+                spin_time = 0
+                start_vel = random.uniform(15, 25)
+                current_velocity = start_vel
+                last_tick_slice = -1
+                print("Wheel spin")
+            elif selected_cat == "How To" and math.hypot(mx - CENTER_W, my - CENTER_H) < RADIUS:
+                result_msg = "Select a category to spin!"
+
+    # --- Spin Logic ---
+    if spinning:
+        spin_time += dt / 1000.0
+
+        if spin_time < 5:
+            current_velocity = start_vel
+        elif spin_time < 8:
+            t = (8 - spin_time) / 3
+            current_velocity = start_vel * (t ** 2)
+        else:
+            spinning = False
+            current_velocity = 0
+
+            norm_angle = (-angle) % 360
+            if norm_angle >= (NUMBERS * SLICE_W):
+                result_msg = "JACKPOT!"
+            else:
+                w_idx = int(norm_angle // SLICE_W)
+                label = tasks[selected_cat][w_idx] or f"Slot {w_idx+1}"
+                result_msg = f"Result: {label}"
+                completed[selected_cat][w_idx] = True
+            save_data()
+
+        prev_angle = angle
+        angle = (angle + current_velocity) % 360
+
+        if tick_sound and current_velocity > 0:
+            prev_norm = (-prev_angle) % 360
+            curr_norm = (-angle) % 360
+            prev_slice = int(prev_norm // SLICE_W)
+            curr_slice = int(curr_norm // SLICE_W)
+            if curr_slice != prev_slice:
+                tick_sound.play()
